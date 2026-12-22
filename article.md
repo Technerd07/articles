@@ -38,11 +38,11 @@ Docker's `overlay2` storage driver presents a container filesystem by stacking r
 
 These operations can touch file data, inodes, directory entries, and the filesystem journal in different places on the disk. Image pulls and extraction add many small file operations. Container startup and Kubernetes components add more activity. The result is a workload with many scattered requests, which can saturate an HDD on seek time and rotational delay rather than raw bandwidth.
 
-![Overlay2 layers and operations](overlay2_layers_and_operations.png)
+![Overlay2 layers and operations](./assets/overlay2_layers_and_operations.png)
 
 The diagram shows how `overlay2` stacks read-only image layers beneath a writable layer and presents them as one merged view. (A) Reading an unchanged file uses a lower layer. (B) The first write to a lower-layer file triggers copy-up into `upperdir`, after which the change is applied. (C) Deleting a lower-layer file creates a whiteout marker in `upperdir`. `workdir` is internal scratch space used by OverlayFS.
 
-![Overlay2 HDD head seeks](overlay2_hdd_head_seeks.png)
+![Overlay2 HDD head seeks](./assets/overlay2_hdd_head_seeks.png)
 
 The same operations viewed from the disk's perspective: metadata, lower-layer data, the copy-up destination, and journal updates can reside in different regions of the platter. The head must seek between them. Each seek adds latency, so a workload that transfers little data can still keep the drive busy.
 
@@ -171,11 +171,11 @@ With Docker on the normal disk and the page cache warm, iostat showed five conse
 ### Screenshots
 
 see screenshots below.. from the commandline tools of iostat,iotop and ttyplot disk utilities.
-![commit operation every 60s](commitflag.png)
+![commit operation every 60s](./assets/commitflag.png)
 
-![ttyplot utility disk check](burstwrites.png)
+![ttyplot utility disk check](./assets/burstwrites.png)
 
-![iotop I/O check](iotop.png)
+![iotop I/O check](./assets/iotop.png)
 
 ### `iostat` output
 
