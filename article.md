@@ -215,6 +215,8 @@ sda               0.00         0.00         0.00         0.00          0        
 > 
 ```
 
+The above iostat output shows the disk activity being stable at given time in seconds which 
+shows configurations are being placed and executed to reduce the disk activity.
 ## What is `inotify`?
 
 ### The idea
@@ -276,6 +278,9 @@ fs.inotify.max_queued_events = 32768
 ```
 
 At 25 instances and 1,980 watches, usage sits at about 2.4% of the instance limit and well under 1% (~0.4%) of the watch limit, leaving plenty of headroom.
+
+
+
 ## Results and next steps
 
 In my tests, moving Docker's working directory to `tmpfs` reduced HDD activity substantially during Docker and kind workloads. The drive still had occasional background activity, so the result was close to idle rather than literally zero activity. The tradeoff is that Docker data on `tmpfs` is temporary and consumes memory, so this approach works best for a lab machine where images can be downloaded again and the workload fits in RAM.
