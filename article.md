@@ -214,9 +214,7 @@ sda               0.00         0.00         0.00         0.00          0        
 ^C
 > 
 ```
-
-The above iostat output shows the disk activity being stable at given time in seconds which 
-shows configurations are being placed and executed to reduce the disk activity.
+In the `iostat` output above, the first block reports the average since boot (`6.02` tps, `2236` MB read, `5422` MB written). The next three 2-second intervals show zero disk activity (`0.00` tps, `0.00 MB/s`), reflecting how quiet `/dev/sda` stayed with the `tmpfs`, `noatime`, and `commit=60` changes in effect.
 ## What is `inotify`?
 
 ### The idea
