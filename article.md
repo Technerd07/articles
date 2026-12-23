@@ -341,14 +341,142 @@ fs.inotify.max_queued_events = 32768
 
 At 25 instances and 1,980 watches, usage sits at about 2.4% of the instance limit and well under 1% (~0.4%) of the watch limit, leaving plenty of headroom.
 
+## Breaking the Ceiling: Triggering the Linux OOM Killer on `tmpfs`
 
+Moving `/var/lib/docker` onto `tmpfs` eliminates mechanical disk bottlenecks, but it trades disk latency for a harder constraint: **finite RAM**. On an `8 GB` (~`7.8 GiB` usable) machine with swap disabled (`Swap: 0B`), the `size=5G` mount option acts as a guardrail. If containers write too much data to `overlay2`, writes fail cleanly with `ENOSPC` (`No space left on device`) before the host runs out of memory.
 
-## Results and next steps
+To verify what happens when that guardrail is removed—and to observe how the Linux kernel handles RAM exhaustion under Docker—I ran a controlled OOM (Out-Of-Memory) test.
 
-In my tests, moving Docker's working directory to `tmpfs` reduced HDD activity substantially during Docker and kind workloads. The drive still had occasional background activity, so the result was close to idle rather than literally zero activity. The tradeoff is that Docker data on `tmpfs` is temporary and consumes memory, so this approach works best for a lab machine where images can be downloaded again and the workload fits in RAM.
+### Why `tmpfs` Changes the Failure Mode
 
-### Measurements to add
+Normally, when a Linux host runs low on RAM, the kernel reclaims clean file-backed page cache by dropping pages that can be re-read from disk. `tmpfs` does not work that way:
 
-- Add disk utilization graphs for a cold start with `/var/lib/docker` on the HDD and with it on `tmpfs`.
-- Record the commands and workload used for each measurement so the comparison is repeatable.
-- Add the final result graphs and a short summary of the observed change.
+- Files written into `/var/lib/docker` live in RAM as **`shmem`** pages.
+- Because there is no backing disk for `tmpfs` and `Swap: 0B` is configured, those pages **cannot be evicted or swapped out**.
+- Every gigabyte written into a container's writable layer permanently reduces the RAM available to running processes until the container or image layer is deleted.
+
+### Lifting the Guardrail and Running the Test
+
+To force a real host-level OOM event instead of hitting `ENOSPC` at `5 GB`, I temporarily raised the `/var/lib/docker` `tmpfs` cap to `9G` (exceeding physical RAM) via a live remount:
+
+```bash
+sudo mount -o remount,size=9G /var/lib/docker
+df -h /var/lib/docker
+```
+
+In a second terminal pane, I started logging memory pressure every two seconds with `vmstat` directly to `/dev/sda1` so the trace would survive if the shell froze:
+
+```bash
+vmstat -t -w 2 | tee ./logs/hdd-tmpfsarticle/oom-vmstat1.log
+```
+
+Next, I launched an unconstrained `python:3-alpine` container designed to consume memory from two directions at once: first writing `3 GB` into its `overlay2` filesystem (locking `3 GB` of non-reclaimable `shmem` in `tmpfs`), and then allocating `256 MB` of active process memory every second until the kernel intervened:
+
+```bash
+docker run --name oom-test python:3-alpine python3 -u -c '
+import time
+with open("/fill.bin", "wb") as f:
+    for _ in range(3072):
+        f.write(b"a" * 1024 * 1024)
+a = []
+for i in range(1, 33):
+    a.append(b"x" * (256 * 1024 * 1024))
+    print(f"{i * 256} MB")
+    time.sleep(1)
+'
+```
+
+### Observing the Kill
+
+In `vmstat`, both phases show up clearly. From `14:00:47` to `14:01:04`, `cache` climbs from `2.6 GB` to `3.7 GB` as `/fill.bin` writes into `tmpfs`. From `14:01:04` to `14:01:41`, `cache` stays pinned around `3.7 GB` while `free` RAM drops all the way to `96,176 KB` (~`94 MB`) with swap (`si`/`so`) flat at `0`. One second after the kill (`14:01:43`), `free` jumps straight back to `4,290,292 KB` (~`4.1 GiB`), yet `cache` remains stuck near `3.58 GB`:
+
+```text
+   1    0            0      5209232         6220      2617680    0    0     0     0  448  262   0   9  91   0   0   0 2026-12-23 14:00:47
+   2    0            0      5039268         6220      2787592    0    0     0     0  548  324   0  10  90   0   0   0 2026-12-23 14:00:49
+   1    0            0      4868288         6220      2958696    0    0     0     0  454  273   0   8  91   0   0   0 2026-12-23 14:00:51
+   2    0            0      4727768         6220      3099488    0    0     0     0  445  262   0   9  91   0   0   0 2026-12-23 14:00:53
+   1    0            0      4607224         6220      3220192    0    0     0     0  575  404   0   8  91   0   0   0 2026-12-23 14:00:55
+   1    0            0      4466696         6220      3361772    0    0     0     0  332  206   0   7  93   0   0   0 2026-12-23 14:00:57
+   4    0            0      4302376         6220      3525132    0    0    60     0  504  332   0   8  90   2   0   0 2026-12-23 14:01:00
+   3    0            0      4160824         6220      3667348    0    0     0     0  338  220   0   7  93   0   0   0 2026-12-23 14:01:02
+--procs-- -----------------------memory---------------------- ---swap-- -----io---- -system-- ----------cpu---------- -----timestamp-----
+   r    b         swpd         free         buff        cache   si   so    bi    bo   in   cs  us  sy  id  wa  st  gu                 IST
+   5    0            0      3972504         6220      3695768    0    0     0     0  448  176   0   9  91   0   0   0 2026-12-23 14:01:04
+   7    0            0      3873948         6220      3695772    0    0     0     0  180   88   0   2  98   0   0   0 2026-12-23 14:01:06
+   1    0            0      3824796         6220      3695772    0    0     0     0  290  163   0   3  97   0   0   0 2026-12-23 14:01:09
+   0    0            0      3607204         6220      3695772    0    0     0     0  285  242   0   2  98   0   0   0 2026-12-23 14:01:11
+   0    0            0      3338940         6224      3695772    0    0     2     0  370  215   0   3  94   2   0   0 2026-12-23 14:01:13
+   1    0            0      3066092         6228      3700928    0    0  2610     0  579  418   0   3  94   3   0   0 2026-12-23 14:01:15
+   0    0            0      2803692         6228      3701008    0    0     0     0  311  209   0   1  99   0   0   0 2026-12-23 14:01:18
+   5    0            0      2526864         6228      3705684    0    0  2328     4  845  763   0   5  91   3   0   0 2026-12-23 14:01:20
+   0    0            0      2251360         6228      3705700    0    0     0     0  805  920   0   5  95   0   0   0 2026-12-23 14:01:22
+   0    0            0      1723956         6228      3705700    0    0     0     0  819  816   1   5  95   0   0   0 2026-12-23 14:01:24
+   0    0            0      1197000         6228      3705704    0    0     0     0 1336 1602   1   6  94   0   0   0 2026-12-23 14:01:26
+   3    0            0       934352         6228      3705704    0    0     0     0  187   84   0   1  99   0   0   0 2026-12-23 14:01:29
+   1    0            0       671200         6228      3705704    0    0     0     0  329  355   0   1  99   0   0   0 2026-12-23 14:01:31
+   4    0            0       532468         6228      3705704    0    0     0     0  429  474   0   5  95   0   0   0 2026-12-23 14:01:33
+   1    0            0       354368         6228      3705704    0    0     0     0  520  226   0   6  94   0   0   0 2026-12-23 14:01:35
+   2    0            0       149568         6228      3705704    0    0     0     0  699  217   0   9  90   0   0   0 2026-12-23 14:01:38
+   3    2            0        96176          608      3648824    0    0     2    20  291  139   0   3  97   0   0   0 2026-12-23 14:01:41
+   2    1            0      4290292          336      3578040    0    0  6318     2  729  750   0  10  75  14   0   0 2026-12-23 14:01:43
+   1    1            0      4262488          396      3587008    0    0  8508    10 1407 1317   1   6  80  13   0   0 2026-12-23 14:01:45
+   0    2            0      4261480          488      3593160    0    0  3126     0 1084  772   1   2  55  42   0   0 2026-12-23 14:01:47
+```
+
+> **Reference log:** [View the full `vmstat` memory ramp](./logs/hdd-tmpfsarticle/oom-vmstat1.log)
+
+At `14:01:42`, once reclaimable caches were exhausted and the kernel could no longer satisfy page allocations, the OOM killer fired. Extracting the event from `dmesg` confirmed the exact task scores and kill line:
+
+```bash
+sudo dmesg -T --color=never | sed -n '/invoked oom-killer:/,/Killed process/p' > ./logs/hdd-tmpfsarticle/oom-dmesg.log
+```
+
+```text
+[Wed Dec 23 14:01:42 2026] [   4491]     0  4491    79548     1601      416     1185         0   139264        0             0 upowerd
+[Wed Dec 23 14:01:42 2026] [   5545]     0  5545     1821      817      147      670         0    57344        0             0 login
+[Wed Dec 23 14:01:42 2026] [   5549]  1000  5549     3626     1830      885      945         0    81920        0             0 zsh
+[Wed Dec 23 14:01:42 2026] [   6133]     0  6133     2770      848      256      592         0    61440        0          -900 sshd
+[Wed Dec 23 14:01:42 2026] [   6888]     0  6888     4238     1178      401      777         0    73728        0             0 sshd-session
+[Wed Dec 23 14:01:42 2026] [   6896]  1000  6896     4303     1066      459      607         0    77824        0             0 sshd-session
+[Wed Dec 23 14:01:42 2026] [   6897]  1000  6897     3558     1419      715      704         0    61440        0             0 zsh
+[Wed Dec 23 14:01:42 2026] [   7504]  1000  7504     5956     2315     1652      663         0    81920        0             0 tmux: client
+[Wed Dec 23 14:01:42 2026] [   7506]  1000  7506     5958     2479     1678      801         0    73728        0             0 tmux: server
+[Wed Dec 23 14:01:42 2026] [   7507]  1000  7507     3610     2028      785     1243         0    69632        0             0 zsh
+[Wed Dec 23 14:01:42 2026] [   7569]  1000  7569     2723     1617      626      991         0    65536        0             0 zsh
+[Wed Dec 23 14:01:42 2026] [   7974]     0  7974   504620     7655     3259     4396         0   335872        0          -999 containerd
+[Wed Dec 23 14:01:42 2026] [   7988]     0  7988   589392    16583    10540     6043         0   507904        0          -500 dockerd
+[Wed Dec 23 14:01:42 2026] [   9612]  1000  9612     2031      822       64      758         0    57344        0             0 vmstat
+[Wed Dec 23 14:01:42 2026] [   9613]  1000  9613     1398      470        0      470         0    49152        0             0 tee
+[Wed Dec 23 14:01:42 2026] [   9656]  1000  9656   461687     7548     2547     5001         0   274432        0             0 docker
+[Wed Dec 23 14:01:42 2026] [   9698]     0  9698   477760     1821     1402      419         0   245760        0          -998 containerd-shim
+[Wed Dec 23 14:01:42 2026] [   9717]     0  9717  1051368  1050503  1049376        0      1127  8527872        0             0 python3
+[Wed Dec 23 14:01:42 2026] oom-kill:constraint=CONSTRAINT_NONE,nodemask=(null),cpuset=docker-6c6b65e6daf513f73ec94df12367bbefc73584bda60298f3ff43b360fe96a6c3.scope,mems_allowed=0,global_oom,task_memcg=/system.slice/docker-6c6b65e6daf513f73ec94df12367bbefc73584bda60298f3ff43b360fe96a6c3.scope,task=python3,pid=9717,uid=0
+[Wed Dec 23 14:01:42 2026] Out of memory: Killed process 9717 (python3) total-vm:4205472kB, anon-rss:4197504kB, file-rss:0kB, shmem-rss:4508kB, UID:0 pgtables:8328kB oom_score_adj:0
+```
+
+> **Reference log:** [View the full kernel OOM trace](./logs/hdd-tmpfsarticle/oom-dmesg.log)
+
+### What Happened Under the Hood
+
+Four concrete details stand out in the logs:
+
+1. **The container died, not the Docker stack:** The `dmesg` task table shows negative `oom_score_adj` values shielding core services—`containerd` (`-999`), `containerd-shim` (`-998`), `sshd` (`-900`), and `dockerd` (`-500`). Meanwhile, `python3` (PID `9717`) sat at `oom_score_adj: 0` holding `4,197,504 kB` (~`4.0 GiB`) of anonymous RSS, making it the clear target for `SIGKILL`.
+2. **Host-level `global_oom`, not a container limit:** The `oom-kill:` line explicitly reports `constraint=CONSTRAINT_NONE` and `global_oom`. Because the container had no `--memory` cgroup cap, the kill came from the host kernel itself (producing `ExitCode=137`, while `docker inspect` can still show `OOMKilled=false` since no cgroup limit tripped).
+3. **`tmpfs` stayed allocated after the kill:** Terminating `python3` immediately returned ~`4.1 GiB` to `free` at `14:01:43`, matching its `anon-rss`. However, `cache` stayed pinned around `3.58 GB` (`3,578,040 KB`) because the `3 GB` `/fill.bin` file remained inside the stopped container's `overlay2` layer on `tmpfs` until the container was removed.
+4. **Brief disk read spike during recovery:** Right after the kill (`14:01:43`–`14:01:47`), `vmstat` shows block reads (`bi`) jumping to `6318`–`8508` and I/O wait (`wa`) spiking to `42%` as the system faulted evicted clean executable pages back in from `/dev/sda1`.
+
+### Recovery and Takeaway
+
+Removing the dead container released the remaining `3 GB` of `shmem` back to the host, and remounting `/var/lib/docker` back to `5G` restored the memory boundary:
+
+```bash
+docker rm -f oom-test
+sudo mount -o remount,size=5G /var/lib/docker
+df -h /var/lib/docker && free -h
+```
+
+The experiment highlights why an explicit `size=` cap is essential whenever `tmpfs` backs a heavy directory like `/var/lib/docker` on a swapless machine. Leaving `tmpfs` uncapped turns runaway image pulls or container writes into a host-wide OOM event, whereas a `5G` ceiling isolates the failure to Docker with a predictable `ENOSPC` error while leaving headroom for the kernel and shell.
+
+## Results
+
+With `noatime`, `commit=60`, and `tmpfs` mounts handling `/var/log`, `/var/tmp`, and `/var/lib/docker` (capped at `5G`), steady-state disk activity on `/dev/sda` dropped to `0.00` tps and `0.00 MB/s`, turning an older mechanical HDD with `8 GB` of RAM and `Swap: 0B` into a responsive lab for Docker and `kind`. Disabling `plocate-updatedb.timer` eliminated surprise boot-time spikes from `updatedb.plocate`, while raising `inotify` limits (`524288` watches, `1024` instances, `32768` events) prevented file-watch `ENOSPC` errors across container workloads. Temporarily lifting Docker's `tmpfs` cap to `9G` also verified the host's memory boundary by triggering a `global_oom` kill on the runaway container, showing why the `5G` cap is essential on a swapless machine. In reality, the HDD's role has completely shifted: instead of grinding through constant random container writes and background scans, `/dev/sda` now sits mostly idle as cold persistent storage—only waking up at boot, when loading uncached binaries, or when I explicitly write files and logs to disk. The tradeoff is losing `/var/log` and Docker state on reboot, which is a fair exchange for cutting disk wear and keeping a spinning drive quiet and fast enough for daily container and Kubernetes labs.
