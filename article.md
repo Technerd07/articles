@@ -480,3 +480,43 @@ The experiment highlights why an explicit `size=` cap is essential whenever `tmp
 ## Results
 
 With `noatime`, `commit=60`, and `tmpfs` mounts handling `/var/log`, `/var/tmp`, and `/var/lib/docker` (capped at `5G`), steady-state disk activity on `/dev/sda` dropped to `0.00` tps and `0.00 MB/s`, turning an older mechanical HDD with `8 GB` of RAM and `Swap: 0B` into a responsive lab for Docker and `kind`. Disabling `plocate-updatedb.timer` eliminated surprise boot-time spikes from `updatedb.plocate`, while raising `inotify` limits (`524288` watches, `1024` instances, `32768` events) prevented file-watch `ENOSPC` errors across container workloads. Temporarily lifting Docker's `tmpfs` cap to `9G` also verified the host's memory boundary by triggering a `global_oom` kill on the runaway container, showing why the `5G` cap is essential on a swapless machine. In reality, the HDD's role has completely shifted: instead of grinding through constant random container writes and background scans, `/dev/sda` now sits mostly idle as cold persistent storage—only waking up at boot, when loading uncached binaries, or when I explicitly write files and logs to disk. The tradeoff is losing `/var/log` and Docker state on reboot, which is a fair exchange for cutting disk wear and keeping a spinning drive quiet and fast enough for daily container and Kubernetes labs.
+
+## Conclusion
+
+I set out to understand what was loading an old HDD during Docker and `kind` work, change the things that were cheap to change, and record the evidence. This is what I found.
+
+### What I changed and what the evidence showed
+
+| Change | Evidence | Trade-off |
+|---|---|---|
+| `noatime`, `commit=60`, swap disabled | With Docker on the normal disk and a warm page cache, `iostat` showed zero I/O in most 2-second intervals, and `iotop` showed about 174 KB/s of current writes. The remaining writes were small batched flushes from the kernel and the ext4 journal. | Up to about 60 seconds of recent writes can be lost after a crash. With no swap, memory exhaustion ends in an OOM kill instead of a slowdown. |
+| `/var/log` and `/var/tmp` on tmpfs | The mounts are confirmed in the `findmnt` and `df` output. | Logs and temporary files disappear on reboot, and the size caps (100 MB and 200 MB) can fill. |
+| `/var/lib/docker` on a 5 GB tmpfs | During the 3 GB write in my OOM test, `vmstat` showed block writes (`bo`) at 0 and I/O wait near 0, so those writes never reached the disk. | Everything in it is lost on reboot, and it uses RAM that cannot be reclaimed. |
+| Disabling `plocate-updatedb.timer` | `ps` showed `updatedb.plocate` (PID 1127) in the `DNsl` state at about 9.6% CPU shortly after boot, and the timer list matched its start time. | `plocate`'s index no longer updates automatically. |
+| Raising the `inotify` limits | At 25 instances and 1,980 watches, usage was about 2.4% of the instance limit and 0.4% of the watch limit. | Each watch uses a small amount of unswappable kernel memory. |
+
+### What the OOM test showed
+
+To see how the kernel handles memory exhaustion with Docker's data directory on tmpfs, I raised the tmpfs cap to 9 GB and ran a container that first wrote 3 GB into its writable layer and then kept allocating memory.
+
+- `vmstat` showed free memory falling to about 94 MB with no swap activity, then the kernel killed the container's `python3` process.
+- The `dmesg` report shows `constraint=CONSTRAINT_NONE` and `global_oom`, so this was a host-level kill and not a container memory limit. The process had about 4.0 GiB of anonymous memory.
+- `containerd` (-999), `containerd-shim` (-998), `sshd` (-900), and `dockerd` (-500) had negative `oom_score_adj` values, while the victim was at 0.
+- Killing the process returned about 4.1 GiB to `free`, but `cache` stayed near 3.6 GB. The 3 GB file was still in the stopped container's layer on tmpfs, and tmpfs pages are not file cache that the kernel can drop. They stayed until I removed the container.
+- Right after the kill, I/O wait rose to 42% while evicted executable pages were read back from the disk.
+
+The test shows that tmpfs data counts as memory that cannot be reclaimed, so a large Docker directory on tmpfs competes directly with process memory. The size cap should be chosen with the machine's other memory needs in mind. A 5 GB cap on a 7.8 GiB machine leaves about 2.8 GB for everything else, so a cap lowers the risk and doesn't remove it.
+
+### When this approach makes sense
+
+- A disposable lab machine where images can be pulled again and nothing in the containers matters after a reboot.
+- Short, I/O-heavy sessions such as Kubernetes practice, where the working set fits comfortably in RAM.
+
+It is a poor fit for persistent volumes, databases you care about, or machines with little RAM. For a machine you rely on, a cheap SSD is the better fix.
+
+### Limitations
+
+- **Virtual machine.** All measurements come from a VirtualBox guest (7 vCPUs, 7.8 GiB RAM, a 500 GB virtual disk). They show I/O from the guest's point of view, and the host may cache part of the disk file, so they don't describe the physical drive's mechanics.
+- **No controlled before-and-after comparison.** I did not run the same workload with Docker on the HDD and on tmpfs under identical cache conditions, so this article does not claim a speedup or a specific reduction in utilization from tmpfs.
+- **One OOM test.** The result shows the mechanism, and I haven't tested other workloads or cap sizes.
+- **Warm-cache observations.** The idle-disk captures were taken with a warm page cache and the background jobs I found already disabled.
