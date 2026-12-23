@@ -1,4 +1,4 @@
-# Giving a Rescued 10-Year-Old HDD a Second Life
+# Running Docker and Kind on a Rescued 10-Year-Old HDD: tmpfs, Page Cache and What I Measured 
 
 I thought my 10-year-old laptop hard drive had died. I ordered an enclosure, connected it, and to my surprise, it booted. That gave me the chance to run hands-on experiments and see how far I could get with the hardware I had.
 
