@@ -1,0 +1,18 @@
+NEXT                            LEFT LAST                              PASSED UNIT                         ACTIVATES
+Wed 2026-12-23 13:39:00 IST 3min 36s Wed 2026-12-23 13:09:11 IST    26min ago phpsessionclean.timer        phpsessionclean.service
+Wed 2026-12-23 13:40:29 IST     5min Wed 2026-12-23 12:42:11 IST    53min ago fwupd-refresh.timer          fwupd-refresh.service
+Thu 2026-12-24 00:00:00 IST      10h -                                      - atop-rotate.timer            atop-rotate.service
+Thu 2026-12-24 00:00:00 IST      10h Wed 2026-12-23 09:09:18 IST 4h 26min ago chkrootkit.timer             chkrootkit.service
+Thu 2026-12-24 00:00:00 IST      10h Wed 2026-12-23 09:09:18 IST 4h 26min ago dpkg-db-backup.timer         dpkg-db-backup.service
+Thu 2026-12-24 00:00:00 IST      10h Wed 2026-12-23 09:09:18 IST 4h 26min ago exim4-base.timer             exim4-base.service
+Thu 2026-12-24 00:13:05 IST      10h -                                      - lynis.timer                  lynis.service
+Thu 2026-12-24 00:31:48 IST      10h Wed 2026-12-23 09:13:11 IST 4h 22min ago plocate-updatedb.timer       plocate-updatedb.service
+Thu 2026-12-24 00:37:16 IST      11h Wed 2026-12-23 09:35:01 IST  4h 0min ago logrotate.timer              logrotate.service
+Thu 2026-12-24 01:24:53 IST      11h Wed 2026-12-23 10:09:31 IST 3h 25min ago man-db.timer                 man-db.service
+Thu 2026-12-24 02:19:25 IST      12h Wed 2026-12-23 10:43:52 IST 2h 51min ago apt-daily.timer              apt-daily.service
+Thu 2026-12-24 09:23:50 IST      19h Wed 2026-12-23 09:23:50 IST 4h 11min ago systemd-tmpfiles-clean.timer systemd-tmpfiles-clean.service
+Sat 2026-12-26 12:06:17 IST   2 days Wed 2026-12-23 12:13:11 IST 1h 22min ago geoipupdate.timer            geoipupdate.service
+Sun 2026-12-27 03:10:22 IST   3 days Mon 2026-12-21 10:57:08 IST            - e2scrub_all.timer            e2scrub_all.service
+Mon 2026-12-28 01:14:37 IST   4 days Mon 2026-12-21 11:38:47 IST            - fstrim.timer                 fstrim.service
+
+15 timers listed.
