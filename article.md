@@ -216,10 +216,69 @@ sda               0.00         0.00         0.00         0.00          0        
 ```
 In the `iostat` output above, the first block reports the average since boot (`6.02` tps, `2236` MB read, `5422` MB written). The next three 2-second intervals show zero disk activity (`0.00` tps, `0.00 MB/s`), reflecting how quiet `/dev/sda` stayed with the `tmpfs`, `noatime`, and `commit=60` changes in effect.
 
-## The Unknown Imposter: 'updatedb.plocate' Eating Disk I/O on Boot
-updatedb.plocate is the background indexing daemon for the plocate command, which updates a searchable database of every file path on the system.
-This program scans the drive's directories (skips excluded paths like /etc /proc etc) and saves a list of filenames to the database file (/var/lib/plocate/plocate.db).
+## The Unknown Imposter: `updatedb.plocate` Eating Disk I/O on Boot
 
+`updatedb.plocate` is the background indexing job for the `plocate` command, which maintains a searchable database of file paths across the system. It scans the drive's directories—skipping excluded paths such as `/proc`, `/sys`, and `/tmp` configured in `/etc/updatedb.conf`—and writes the updated filename index to `/var/lib/plocate/plocate.db`.
+
+In the `ps aux` output below, `updatedb.plocate` (PID `1127`) shows up at `09:13` using `9.6%` CPU, roughly `180 MB` of RAM, and sitting in the **`DNsl`** state—a strong clue that it is actively driving disk activity and waiting on storage I/O:
+
+```text
+root         921  0.0  0.0      0     0 ?        S    09:11   0:00 [psimon]
+root         922  0.0  0.0      0     0 ?        I    09:11   0:00 [kworker/1:3]
+damu         923  0.0  0.0  21616  3564 ?        S    09:11   0:00 (sd-pam)
+damu         941  0.0  0.1 109544 13704 ?        S<sl 09:11   0:00 /usr/bin/pipewire
+damu         942  0.0  0.0  84728  5368 ?        Ssl  09:11   0:00 /usr/bin/pipewire -c filter-chain.conf
+damu         943  0.3  0.0  10888  7000 tty1     Ss   09:11   0:00 -zsh
+damu         944  0.4  0.4 643936 33992 ?        S<sl 09:11   0:00 /usr/bin/wireplumber
+damu         945  0.0  0.0  98608  7932 ?        S<sl 09:11   0:00 /usr/bin/pipewire-pulse
+damu         947  0.0  0.0   7528  4744 ?        Ss   09:11   0:00 /usr/bin/dbus-daemon --session --address=systemd: --nofork --nopidfile --systemd-activation --syslog-only
+rtkit        957  0.0  0.0  21628  3092 ?        SNsl 09:11   0:00 /usr/libexec/rtkit-daemon
+polkitd      961  0.1  0.1 383280 10980 ?        Ssl  09:11   0:00 /usr/lib/polkit-1/polkitd --no-debug --log-level=err
+root        1127  9.6  2.2 192752 180940 ?       DNsl 09:13   0:08 /usr/sbin/updatedb.plocate
+damu        1263  0.0  0.0   9568  4488 tty1     R+   09:14   0:00 ps aux
+damu        1264  0.0  0.0   5592  1900 tty1     S+   09:14   0:00 tee ps.log
+```
+
+During this scan, disk utilization spiked to peak levels.
+
+> **Reference log:** [View the full `ps` log file](./logs/hdd-tmpfsarticle/ps.log)
+
+Checking the active `systemd` timers confirmed what triggered it. `plocate-updatedb.timer` had last fired at `09:13:11 IST`—matching the `ps aux` start time—and was already scheduled for another run the next day (alongside several other periodic maintenance jobs such as `chkrootkit`, `man-db`, `apt-daily`, and `e2scrub_all`):
+
+```text
+NEXT                            LEFT LAST                              PASSED UNIT                         ACTIVATES
+Wed 2026-12-23 13:39:00 IST 3min 36s Wed 2026-12-23 13:09:11 IST    26min ago phpsessionclean.timer        phpsessionclean.service
+Wed 2026-12-23 13:40:29 IST     5min Wed 2026-12-23 12:42:11 IST    53min ago fwupd-refresh.timer          fwupd-refresh.service
+Thu 2026-12-24 00:00:00 IST      10h -                                      - atop-rotate.timer            atop-rotate.service
+Thu 2026-12-24 00:00:00 IST      10h Wed 2026-12-23 09:09:18 IST 4h 26min ago chkrootkit.timer             chkrootkit.service
+Thu 2026-12-24 00:00:00 IST      10h Wed 2026-12-23 09:09:18 IST 4h 26min ago dpkg-db-backup.timer         dpkg-db-backup.service
+Thu 2026-12-24 00:00:00 IST      10h Wed 2026-12-23 09:09:18 IST 4h 26min ago exim4-base.timer             exim4-base.service
+Thu 2026-12-24 00:13:05 IST      10h -                                      - lynis.timer                  lynis.service
+Thu 2026-12-24 00:31:48 IST      10h Wed 2026-12-23 09:13:11 IST 4h 22min ago plocate-updatedb.timer       plocate-updatedb.service
+Thu 2026-12-24 00:37:16 IST      11h Wed 2026-12-23 09:35:01 IST  4h 0min ago logrotate.timer              logrotate.service
+Thu 2026-12-24 01:24:53 IST      11h Wed 2026-12-23 10:09:31 IST 3h 25min ago man-db.timer                 man-db.service
+Thu 2026-12-24 02:19:25 IST      12h Wed 2026-12-23 10:43:52 IST 2h 51min ago apt-daily.timer              apt-daily.service
+Thu 2026-12-24 09:23:50 IST      19h Wed 2026-12-23 09:23:50 IST 4h 11min ago systemd-tmpfiles-clean.timer systemd-tmpfiles-clean.service
+Sat 2026-12-26 12:06:17 IST   2 days Wed 2026-12-23 12:13:11 IST 1h 22min ago geoipupdate.timer            geoipupdate.service
+Sun 2026-12-27 03:10:22 IST   3 days Mon 2026-12-21 10:57:08 IST            - e2scrub_all.timer            e2scrub_all.service
+Mon 2026-12-28 01:14:37 IST   4 days Mon 2026-12-21 11:38:47 IST            - fstrim.timer                 fstrim.service
+
+15 timers listed.
+```
+
+To stop the active scan right away, I terminated the process with `sudo kill 1127`, which exited as soon as its current I/O call returned. To prevent `systemd` from triggering it automatically on future boots, I checked the timer state and then stopped and disabled it:
+
+```bash
+# Check the timer schedule and current status
+systemctl list-timers --all plocate-updatedb.timer --no-pager
+systemctl is-enabled plocate-updatedb.timer
+systemctl is-active plocate-updatedb.timer
+
+# Stop and disable the timer (and stop any active service run)
+sudo systemctl disable --now plocate-updatedb.timer
+sudo systemctl stop plocate-updatedb.service
+```
+Disabling this timer is optional, I turned it off to keep the HDD idle and responsive, accepting that `plocate`'s filename index will no longer update automatically unless I run `sudo updatedb.plocate` manually.
 ## What is `inotify`?
 
 ### The idea
