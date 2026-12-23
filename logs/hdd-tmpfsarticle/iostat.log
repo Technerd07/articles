@@ -1,0 +1,16 @@
+Linux 6.11.2-amd64 (kali) 	23/12/26 	_x86_64_	(7 CPU)
+
+Device             tps    MB_read/s    MB_wrtn/s    MB_dscd/s    MB_read    MB_wrtn    MB_dscd
+sda             133.38         1.79         0.02         0.00        709          8          0
+
+
+Linux 6.11.2-amd64 (kali) 	23/12/26 	_x86_64_	(7 CPU)
+
+Device             tps    MB_read/s    MB_wrtn/s    MB_dscd/s    MB_read    MB_wrtn    MB_dscd
+sda             193.22         1.78         0.09         0.00       1089         52          0
+
+
+Device             tps    MB_read/s    MB_wrtn/s    MB_dscd/s    MB_read    MB_wrtn    MB_dscd
+sda               0.48         0.00         0.55         0.00          0          1          0
+
+
