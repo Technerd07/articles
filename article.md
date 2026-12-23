@@ -215,6 +215,11 @@ sda               0.00         0.00         0.00         0.00          0        
 > 
 ```
 In the `iostat` output above, the first block reports the average since boot (`6.02` tps, `2236` MB read, `5422` MB written). The next three 2-second intervals show zero disk activity (`0.00` tps, `0.00 MB/s`), reflecting how quiet `/dev/sda` stayed with the `tmpfs`, `noatime`, and `commit=60` changes in effect.
+
+## The Unknown Imposter: 'updatedb.plocate' Eating Disk I/O on Boot
+updatedb.plocate is the background indexing daemon for the plocate command, which updates a searchable database of every file path on the system.
+This program scans the drive's directories (skips excluded paths like /etc /proc etc) and saves a list of filenames to the database file (/var/lib/plocate/plocate.db).
+
 ## What is `inotify`?
 
 ### The idea
